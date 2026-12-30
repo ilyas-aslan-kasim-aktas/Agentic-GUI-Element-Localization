@@ -1,0 +1,12 @@
+# Shared env for this project: ~/vscode/jupyter/.jupi (Python 3.14)
+#   ~/vscode/jupyter/.jupi/bin/python -m pip install -r requirements.txt
+#
+# That env already carries torch 2.15 (cu132) + transformers 5.27, which is what a
+# locally hosted VLM would need. The API-client package is added once we pick a model.
+
+datasets>=5.2
+pillow>=12
+numpy>=2.5
+requests>=2.34
+python-dotenv>=1.0
+pytest>=9
