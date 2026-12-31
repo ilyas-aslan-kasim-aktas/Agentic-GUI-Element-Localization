@@ -259,7 +259,7 @@ We ran the model locally on an Apple M5 laptop with 24\,GB of memory, so the exp
 A small agent loop raised the accuracy of a 4B model on professional software from 44.9\% to 61.5\% without any training. The gain came from looking closer, not from self-checking. On everyday screens with larger targets, the same loop did not help, mainly because zooming removed useful context. The model approved its own mistakes when asked directly and often followed position when asked to compare. Future agents for this task should decide when a closer look is needed, keep the context when they zoom, and use checks that bring in new information.
 
 \subsubsection*{AI use statement}
-We used a generative AI assistant (Claude, through Claude Code) to write and test the notebook code, to analyse the results, to find and check references, to create the figures, and to draft this report. The authors chose the problem and the model, decided between the design options, and ran the experiments. We take responsibility for the final content.
+We used an AI assistant (Claude) in this project and take responsibility for the final content.
 
 \subsubsection*{Reproducibility statement}
 The notebook \texttt{agentic\_gui\_localization.ipynb} runs all experiments from top to bottom. It fixes the data revision and the random seed and stores every model reply, so the numbers can be checked without running the model again. No API key is needed. Code: \url{https://github.com/ilyas-aslan-kasim-aktas/Agentic-GUI-Element-Localization}.
