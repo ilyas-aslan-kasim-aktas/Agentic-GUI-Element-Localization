@@ -1,0 +1,272 @@
+\documentclass{article}
+\usepackage{iclr2027_conference,times}
+\usepackage[T1]{fontenc}
+\usepackage{graphicx,booktabs,amsmath}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+
+\title{Look, Zoom, Compare: An Agent for\\Locating GUI Elements in Large Screenshots}
+
+\author{\.{I}lyas Aslan \& Kas{\i}m Akta\c{s}\\
+\normalfont AID 401: Agentic Systems for Computer Vision}
+
+\iclrfinalcopy   % course report: show the author names
+\begin{document}
+\maketitle
+\lhead{AID 401 course project report}   % this is not an ICLR publication
+
+\begin{abstract}
+A computer-use agent must turn an instruction such as ``save a file'' into a point on the screen. We study this task on large screenshots of professional software, where the median target in our test set covers only 0.023\% of the screen. We build an agent around a small open vision-language model (Qwen3-VL-4B). It looks at the full screen, zooms in on its guess, searches for a second candidate, and compares the two candidates before it stops. On 156 test examples from ScreenSpot-Pro, the agent reaches 61.5\% accuracy. A single pass of the same model reaches 44.9\% (difference 16.7 points, $p<0.001$). Ablations show that zooming brings almost all of this gain. The comparison step adds only one correct example and more than doubles the run time. The gain does not carry over to everyday screens: on 150 examples from ScreenSpot-v2, where targets are much larger, the single pass already reaches 96.0\% and the agent 92.0\%. Zooming adds detail but removes context, so it helps when targets are small and can hurt when they are not.
+\end{abstract}
+
+\section{Problem}
+\label{sec:problem}
+
+\textbf{Task.} The input is a screenshot and a short instruction. The output is one point $(x,y)$ in screen pixels. The answer is correct if a click at this point would hit the target element. Every agent that controls a computer through its screen needs this step.
+
+\textbf{Why it is hard.} Professional applications show hundreds of small elements on large screens. A vision-language model (VLM) has a limited image budget, so a large screenshot is shrunk before the model sees it, and a 20-pixel icon can lose the details that identify it. Many icons also look alike, and some instructions name a function (``cut'') instead of describing what is visible.
+
+\textbf{Question.} Can the \emph{same} model do better if it may look several times, choose where to look, and check its own candidates? We compare an agent with a single pass of the same model on the same data. Our contributions are (1) an agent with a zoom step, a search for alternatives, and a pairwise comparison, (2) an ablation of each part, and (3) an analysis of why self-checking helps so little and of when zooming helps or hurts, based on a second test set with everyday screens.
+
+\textbf{Related work.} \citet{li2025screenspotpro} introduced ScreenSpot-Pro and showed that reducing the search area improves accuracy. Later methods zoom into regions around a first prediction \citep{nguyen2024narrowing,luo2025regionfocus,wu2025dimogui}, and V* studies guided visual search in general images \citep{wu2023vstar}. Our zoom step follows this line and is not new. We focus on what a further \emph{checking} step adds. Our loop alternates between reasoning and tool use, as in ReAct \citep{yao2022react}, and marks candidates in the image, as in Set-of-Mark prompting \citep{yang2023som}. Language models often fail to correct their own answers without outside feedback \citep{huang2023selfcorrect}, and their judgments can depend on the order of the options \citep{wang2023fair}. We observe both effects in a visual task.
+
+\section{Data and metric}
+\label{sec:data}
+
+\textbf{Main data.} ScreenSpot-Pro contains 1,581 instructions with target boxes, stored in 26 application files. We draw a fixed random sample with one development and six test examples per application, which gives \textbf{26 development} and \textbf{156 test} examples. Both sets contain equal numbers of icon and text targets. Each screenshot is used only once, so the two sets share no image. The median test screenshot has 4.2 megapixels (MP), and the median target is $51\times24$ pixels.
+
+\textbf{Second test set.} ScreenSpot-v2 \citep{wu2024osatlas} is an updated version of ScreenSpot \citep{cheng2024seeclick} with 1,272 targets on phones, desktops, and websites. We draw 150 examples: 50 per platform, half icons and half text, one per screenshot. The median target covers 0.614\% of the screen, about 27 times the share in our ScreenSpot-Pro sample. We added this set after seeing the ScreenSpot-Pro results, but changed nothing in the agent.
+
+\textbf{Protocol.} All prompts and settings were chosen on the development set. The ScreenSpot-Pro test set was run after the design was frozen. The metric is \textbf{accuracy}: the share of examples whose predicted point lies inside the target box. An answer without a readable point counts as wrong. We report 95\% Wilson intervals. Methods are compared pair by pair with the exact McNemar test and a bootstrap interval for the difference (10,000 resamples). Agent versus baseline on ScreenSpot-Pro is the main comparison. The others are exploratory and are not corrected for multiple tests.
+
+\section{Baseline}
+\label{sec:baseline}
+
+The baseline is a single call to Qwen3-VL-4B-Instruct \citep{bai2025qwen3vl}. The model receives the full screenshot, shrunk to at most 2.5\,MP, and the instruction, and returns a point as JSON. We tried three input sizes on the development set to avoid a weak baseline: 1\,MP solved 10 of 26 examples, 2.5\,MP solved 13, and 4\,MP also solved 13 but was slower. We therefore use 2.5\,MP and report 4\,MP as an additional test. All calls use greedy decoding.
+
+\section{Agent design}
+\label{sec:agent}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\small, node distance=5mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, inner sep=4pt},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box] (look) {\textbf{1. Look}\\full screen};
+\node[box, right=of look] (zoom) {\textbf{2. Zoom}\\35\% window};
+\node[box, right=of zoom] (chal) {\textbf{3. Challenge}\\near, then far};
+\node[box, right=of chal] (comp) {\textbf{4. Compare}\\A/B and B/A};
+\node[box, right=17mm of comp, fill=black!6] (stop) {\textbf{Click}};
+\draw[arr] (look) -- (zoom);
+\draw[arr] (zoom) -- (chal);
+\draw[arr] (chal) -- (comp);
+\draw[arr] (comp) -- node[above, font=\scriptsize, align=center]{champion stays} (stop);
+\draw[arr] (comp.south) -- ++(0,-4.5mm) -| node[pos=0.25, below, font=\scriptsize]{challenger wins: it becomes the champion} (chal.south);
+\draw[arr] (chal.north) -- ++(0,4.5mm) -| node[pos=0.25, above, font=\scriptsize]{both searches used} (stop.north);
+\end{tikzpicture}
+\caption{The agent. All steps use the same VLM. Cropping, covering, and marking are image tools.}
+\label{fig:system}
+\end{figure}
+
+Figure~\ref{fig:system} shows the loop, and Figure~\ref{fig:example} shows it on a real test example.
+
+\textbf{1. Look.} The first call is identical to the baseline call and gives a rough guess.
+
+\textbf{2. Zoom.} The agent crops a window around the guess that covers 35\% of the screen width and height, enlarges it to about 1.5\,MP, and asks for the target again. The result is the current \emph{champion}.
+
+\textbf{3. Challenge.} The agent covers all earlier candidates with small grey boxes and searches again. This forces a different answer, the \emph{challenger}. The first search stays \emph{near}, in the same window. The second goes \emph{far}: it starts again from the full screen. If a search returns a known place, the agent skips the comparison and moves on.
+
+\textbf{4. Compare.} Both candidates are cropped, marked with a red ring, and shown as A (top) and B (bottom). The model names both elements and chooses one. The challenger replaces the champion only if it wins \emph{in both orders}, because the model may simply prefer one position.
+
+\textbf{Stopping rule.} The agent stops when the champion survives a comparison or when both searches are used. It therefore examines at most three candidates.
+
+\textbf{How the design changed.} We tested three versions on the development set. \emph{Version 1} asked the model to accept or reject its own candidate. It accepted 26 of 26 candidates although 7 were wrong, so it never searched again. \emph{Version 2} replaced this question with the comparison, which cannot be answered with ``yes'', but it searched for challengers only on the full screen. It solved 18 examples, against 19 for look and zoom alone. \emph{Version 3}, described above, searches nearby first and solved 19. We froze the design at this point, although the comparison had not yet shown a benefit.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/example.pdf}
+\caption{A test example: ``save a file''. The baseline point (red cross) is wrong. After zooming, the champion A is the \emph{print} icon next to the target. The near search finds B, the \emph{save} icon, which wins in both orders. B then also survives a challenger from the far search. The green target box is shown to the reader only, never to the model.}
+\label{fig:example}
+\end{figure}
+
+\section{Evaluation}
+\label{sec:results}
+
+\begin{table}[t]
+\caption{Results on the 156 ScreenSpot-Pro test examples. Calls, input tokens, and seconds are means per example. Cost is the estimated API price of 1,000 examples in US dollars for two models (Section~\ref{sec:cost}).}
+\label{tab:main}
+\centering
+\small
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabular}{lccccrrrrr}
+\toprule
+ & \multicolumn{4}{c}{Accuracy (\%)} & & & & \multicolumn{2}{c}{Cost (\$)} \\
+\cmidrule(lr){2-5}\cmidrule(lr){9-10}
+Method & all & 95\% CI & icon & text & Calls & Tokens & Sec. & Qwen & Sonnet \\
+\midrule
+Baseline (single pass)  & 44.9 & 37--53 & 30.8 & 59.0 & 1.0 & 2,495 & 5.6  & 0.64 & 5.19 \\
+Baseline, 4\,MP         & 48.1 & 40--56 & 30.8 & 65.4 & 1.0 & 3,792 & 9.3  & 0.96 & 7.79 \\
+\midrule
+\textbf{Agent (full)}   & \textbf{61.5} & 54--69 & \textbf{48.7} & \textbf{74.4} & 5.0 & 9,225 & 21.2 & 2.39 & 19.63 \\
+\quad no comparison     & 60.9 & 53--68 & 47.4 & \textbf{74.4} & 2.0 & 4,015 & 8.9  & 1.03 & 8.43 \\
+\quad no zoom           & 44.9 & 37--53 & 30.8 & 59.0 & 3.3 & 7,527 & 18.6 & 1.94 & 15.82 \\
+\quad one order         & 59.6 & 52--67 & 46.2 & 73.1 & 5.0 & 9,351 & 21.6 & 2.43 & 19.89 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\caption{Paired differences in accuracy on ScreenSpot-Pro. ``Only A'' counts the examples that only method A solves.}
+\label{tab:paired}
+\centering
+\small
+\begin{tabular}{llcccrl}
+\toprule
+A & B & A$-$B (points) & 95\% CI & Only A & Only B & $p$ \\
+\midrule
+Agent & Baseline            & $+16.7$ & $+9.6$ to $+23.7$ & 31 & 5 & $1.3\times10^{-5}$ \\
+\midrule
+Agent & Baseline, 4\,MP     & $+13.5$ & $+6.4$ to $+21.2$ & 29 & 8 & $7.5\times10^{-4}$ \\
+Agent & No zoom             & $+16.7$ & $+9.6$ to $+23.7$ & 31 & 5 & $1.3\times10^{-5}$ \\
+Agent & No comparison       & $+0.6$  & $-1.3$ to $+3.2$  & 2  & 1 & 1.00 \\
+Agent & One order           & $+1.9$  & $-1.9$ to $+5.8$  & 6  & 3 & 0.51 \\
+No comparison & Baseline    & $+16.0$ & $+9.0$ to $+23.1$ & 30 & 5 & $2.2\times10^{-5}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Sections~\ref{sec:ablations} to~\ref{sec:compare} use ScreenSpot-Pro. Section~\ref{sec:v2} covers ScreenSpot-v2.
+
+\textbf{Main result.} The agent solves 96 of 156 examples and the baseline solves 70 (Table~\ref{tab:main}). The difference of 16.7 points is clearly larger than chance (Table~\ref{tab:paired}). The gain is similar for icons ($+17.9$) and text ($+15.4$), but icons remain much harder.
+
+\subsection{Ablations}
+\label{sec:ablations}
+
+\textbf{Zoom is essential.} Without zooming, the agent falls back to 44.9\%, the level of the baseline, although it still makes 3.3 calls. More calls alone do not help.
+
+\textbf{A larger image is not enough.} With 4\,MP, the baseline gains only 3.2 points. The agent without comparison uses about the same number of tokens and reaches 60.9\%. It matters \emph{where} the pixels are spent.
+
+\textbf{Comparison adds almost nothing.} It fixes two examples and breaks one. We find no significant effect, while the time per example rises from 8.9 to 21.2 seconds.
+
+\textbf{Order check.} Accepting the challenger after a single order gives 59.6\%. The difference is small and not significant, but the check changes many decisions (Section~\ref{sec:compare}).
+
+\subsection{Where does the agent help?}
+
+\begin{table}[t]
+\caption{Accuracy (\%) by target size and application group. Size groups split the test set into thirds by the share of the screen that the target covers.}
+\label{tab:breakdown}
+\centering
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{lccccccccc}
+\toprule
+ & \multicolumn{3}{c}{Target size} & \multicolumn{6}{c}{Application group} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-10}
+ & small & middle & large & CAD & Creative & Dev & OS & Office & Science \\
+$n$ & 52 & 52 & 52 & 24 & 42 & 30 & 18 & 18 & 24 \\
+\midrule
+Baseline      & 21.2 & 51.9 & 61.5 & 25.0 & 42.9 & 46.7 & 27.8 & 66.7 & 62.5 \\
+No comparison & 40.4 & 61.5 & 80.8 & 58.3 & 50.0 & 66.7 & 55.6 & 72.2 & 70.8 \\
+Agent         & 42.3 & 61.5 & 80.8 & 58.3 & 52.4 & 66.7 & 50.0 & 72.2 & 75.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Accuracy doubles for the smallest third of the targets, from 21.2\% to 42.3\%, but these targets stay the hardest (Table~\ref{tab:breakdown}). The gain is largest for CAD software, which has dense toolbars. The groups are small, so differences between them are only indicative.
+
+\subsection{How does the agent fail?}
+
+We assign each of the 60 errors to one class (Figure~\ref{fig:errors}).
+
+\textbf{Right area, wrong element (30).} The target was inside the first zoom window, but the model never proposed it. In many cases it picked a nearby element. More pixels do not solve these cases, which suggests that the model does not recognise what the icon means.
+
+\textbf{Wrong area (22).} The first look was too far off, so the target was outside the window. The agent solved \emph{none} of the examples in this situation. The far search was meant for them, but it does not run when the champion survives the near comparison.
+
+\textbf{Lost in comparison (8).} The target was among the candidates, but another candidate was chosen. A perfect comparison would reach $104/156=66.7\%$, only 5.1 points more than the agent.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/errors.pdf}
+\caption{One example per error class. Green box: target. Red cross: final answer of the agent.}
+\label{fig:errors}
+\end{figure}
+
+\subsection{Why does the comparison not help?}
+\label{sec:compare}
+
+The agent made 93 comparisons in 89 examples. The champion was correct in 53 of them and was kept in 50. The comparison therefore rarely does harm. However, in the 9 comparisons where only the challenger was correct, it won just twice.
+
+The order check shows one reason. In the first comparison of each example, the challenger is shown at the bottom, and the model chose it 27 times. When we swapped the order, the model again chose the bottom image in 19 of these 27 cases. It had thus chosen a \emph{position}, not an element. Requiring a win in both orders filters out these cases, but it also makes the agent conservative.
+
+\subsection{Does the agent help on everyday screens?}
+\label{sec:v2}
+
+\begin{table}[t]
+\caption{Accuracy (\%) on ScreenSpot-v2 (left), and on both test sets together, split into three equal groups by target size (right, 102 examples each). The limits are 0.04\% and 0.40\% of the screen.}
+\label{tab:v2}
+\centering
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{lccccccrccc}
+\toprule
+ & \multicolumn{7}{c}{ScreenSpot-v2} & \multicolumn{3}{c}{Both sets, by target size} \\
+\cmidrule(lr){2-8}\cmidrule(lr){9-11}
+ & all & 95\% CI & phone & desktop & web & Calls & Sec. & small & middle & large \\
+\midrule
+Baseline      & \textbf{96.0} & 92--98 & 94.0 & 96.0 & 98.0 & 1.0 & 5.6 & 36.3 & 76.5 & \textbf{97.1} \\
+No comparison & 92.0 & 87--95 & 86.0 & 98.0 & 92.0 & 2.0 & 9.9 & \textbf{51.0} & \textbf{87.3} & 90.2 \\
+Agent         & 92.0 & 87--95 & 88.0 & 96.0 & 92.0 & 5.0 & 25.5 & \textbf{51.0} & \textbf{87.3} & 91.2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figures/context.pdf}
+\caption{Zooming can remove context. The first look was correct in all three examples. Dashed: zoom window. Red cross: answer after zooming. Green: target. The window cuts off the labels (left, middle) and most of the list (right).}
+\label{fig:context}
+\end{figure}
+
+No. On ScreenSpot-v2, the baseline solves 144 of 150 examples and the agent 138 (Table~\ref{tab:v2}). The difference of $-4.0$ points is not significant (95\% CI $-8.0$ to $0.0$, $p=0.11$; 2 examples gained, 8 lost), but it points in the wrong direction, and the agent is 4.5 times slower.
+
+\textbf{Zooming removes context.} The loss comes from the zoom step: the version without comparison also solves 138 examples. We inspected the eight examples that the baseline solves and that zooming loses. In six of them, the window cuts off information that defines the target, such as the label to the left of a switch (Figure~\ref{fig:context}). The first look had seen this information and was correct.
+
+\textbf{Target size matters.} We pooled both sets and grouped the examples by target size (Table~\ref{tab:v2}, right). Zooming gains 14.7 points for small targets and 10.8 for middle ones, but loses 6.9 for large ones. This analysis was made after seeing the results, and size is mixed with the data source: 98 of the 102 small targets come from ScreenSpot-Pro and 100 of the 102 large ones from ScreenSpot-v2.
+
+\subsection{Estimated API cost}
+\label{sec:cost}
+
+We ran the model locally on an Apple M5 laptop with 24\,GB of memory, so the experiments had no API cost. The ScreenSpot-Pro test took about two hours and the ScreenSpot-v2 test about one hour. For the estimate, we multiply our ScreenSpot-Pro token counts by list prices per million input and output tokens, read from OpenRouter on 31 December 2026: \$0.25 and \$0.75 for Qwen3-VL-8B (``Qwen'' in Table~\ref{tab:main}, the closest listed model) and \$2.00 and \$10.00 for Claude Sonnet 5.6 (``Sonnet''). The full agent costs about 3.8 times as much as the baseline. The version without comparison costs 1.6 times as much. These numbers are approximate, because other models count image tokens differently.
+
+\section{Discussion}
+
+\textbf{What made the difference.} One zoom fixed 30 of the 64 baseline errors in which the target was inside the window, and it broke 5 correct answers. On small targets, this fixed step was more useful than the model's own judgment about when to continue. For professional software, we would recommend the version without comparison: it has almost the same accuracy at 42\% of the time. For everyday screens, a single pass is the better choice.
+
+\textbf{Detail against context.} The second test set changed our conclusion. With ScreenSpot-Pro alone, we would have recommended to always zoom. A better agent would zoom only when the expected target is small, or show the full screen next to the crop so that no context is lost. We did not test these ideas, because tuning them on our test sets would make the results unreliable.
+
+\textbf{Checking needs new information.} The same model that proposes a wrong icon also judges it. In version 1 it approved everything, and in the final version it often followed position. Both checks use the knowledge that produced the error. A useful checker would need another source, such as a text reader (OCR), the accessibility tree of the application, or a different model.
+
+\textbf{Better proposals matter more than better choices.} Even a perfect comparison would gain only 5.1 points, whereas 52 of the 60 errors never had the target among the candidates. A better search for the 22 wrong-area cases, for example by scanning overlapping screen regions, is a promising next step.
+
+\section{Limitations}
+
+\textbf{Sample size.} The ScreenSpot-Pro intervals are about $\pm8$ points wide, so small effects of the comparison cannot be ruled out. \textbf{One model.} We tested one 4B model. A stronger model may judge its candidates better. \textbf{Little room on ScreenSpot-v2.} The baseline is already at 96\%, so this set can show harm more easily than benefit. \textbf{Small development set.} We compared design versions on 26 examples, so the settings are probably not optimal. \textbf{Fixed windows.} The window covers the same share of every screen, which makes it very narrow on phones, and the grey boxes can cover part of a target that lies close to a wrong candidate. \textbf{Clicks only.} We score one point on a static image and do not test complete tasks in a live interface.
+
+\section{Conclusion}
+
+A small agent loop raised the accuracy of a 4B model on professional software from 44.9\% to 61.5\% without any training. The gain came from looking closer, not from self-checking. On everyday screens with larger targets, the same loop did not help, mainly because zooming removed useful context. The model approved its own mistakes when asked directly and often followed position when asked to compare. Future agents for this task should decide when a closer look is needed, keep the context when they zoom, and use checks that bring in new information.
+
+\subsubsection*{AI use statement}
+We used a generative AI assistant (Claude, through Claude Code) to write and test the notebook code, to analyse the results, to find and check references, to create the figures, and to draft this report. The authors chose the problem and the model, decided between the design options, and ran the experiments. We take responsibility for the final content.
+
+\subsubsection*{Reproducibility statement}
+The notebook \texttt{agentic\_gui\_localization.ipynb} runs all experiments from top to bottom. It fixes the data revision and the random seed and stores every model reply, so the numbers can be checked without running the model again. No API key is needed. Code: \url{https://github.com/ilyas-aslan-kasim-aktas/Agentic-GUI-Element-Localization}.
+
+\subsubsection*{Author contributions}
+\textbf{\.{I}lyas Aslan:} baseline and agent notebook, design decisions, and experiments on both test sets. \textbf{Kas{\i}m Akta\c{s}:} project proposal, ScreenSpot-v2 loader, crop and coordinate tools, metric module with unit tests, and hardware comparison.
+
+\bibliography{references}
+\bibliographystyle{iclr2027_conference}
+\end{document}
