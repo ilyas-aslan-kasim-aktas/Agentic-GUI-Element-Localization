@@ -1,12 +1,26 @@
-# Shared env for this project: ~/vscode/jupyter/.jupi (Python 3.14)
-#   ~/vscode/jupyter/.jupi/bin/python -m pip install -r requirements.txt
+# Everything the notebooks and tests import. Verified against the imports in
+# agentic_gui_localization.ipynb, notebooks/*.ipynb, agentic_gui/ and tests/.
 #
-# That env already carries torch 2.15 (cu132) + transformers 5.27, which is what a
-# locally hosted VLM would need. The API-client package is added once we pick a model.
+#   python -m pip install -r requirements.txt
+#
+# torch is listed without a build: install the one that fits the machine.
+# CUDA and Apple silicon need different wheels, and the CPU wheel runs the
+# notebook fine as long as every model call is served from results/vlm_cache.jsonl.
 
-datasets>=5.2
-pillow>=12
-numpy>=2.5
-requests>=2.34
-python-dotenv>=1.0
-pytest>=9
+# Model
+torch>=2.5
+transformers>=4.57          # first release line with Qwen3-VL
+huggingface_hub>=0.30
+
+# Data and figures
+pillow>=10
+numpy>=1.26
+pandas>=2.0
+matplotlib>=3.8
+
+# Notebooks
+ipykernel>=6                # also provides IPython.display, used by the demo
+nbformat>=5
+
+# Tests
+pytest>=8
