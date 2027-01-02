@@ -60,15 +60,25 @@ agentic_gui/                     shared, unit-tested code
   types.py                         Sample / Prediction / Step / Predictor contracts
   tools/crop.py                    crop, zoom, grid search, coordinate mapping
   eval/metrics.py                  click accuracy and breakdowns
-notebooks/                       early exploration
-  01_data_loader.ipynb             full ScreenSpot-v2 -> Sample, writes samples.jsonl
-  02_tools_crop_zoom.ipynb         visual check of crop and zoom on real screenshots
+notebooks/
+  03_demo.ipynb                    DEMO: replays stored runs, no model or GPU needed
+  01_data_loader.ipynb             early exploration: full ScreenSpot-v2 -> Sample
+  02_tools_crop_zoom.ipynb         early exploration: crop and zoom on real screenshots
 scripts/                         download of the full ScreenSpot-v2 release (1.3 GB)
 tests/                           pytest for agentic_gui/
 data/                            datasets (not in git)
 ```
 
 The main notebook is self-contained and does not import `agentic_gui/`.
+
+## Demo
+
+`notebooks/03_demo.ipynb` replays runs stored in `results/` and needs **no model, no GPU and no
+network** beyond fetching four screenshots the first time. It walks through one example per finding:
+zoom rescuing an answer, the comparison keeping the champion, the single case in 156 where the
+comparison correctly switched, a failure where the target was never a candidate, and a ScreenSpot-v2
+example where zooming loses the context and the answer. Points, outcomes and stop reasons are read
+from the run; crops and the A/B sheet are redrawn with the run's own parameters.
 
 Tests and exploration notebooks (`requirements.txt` covers these):
 
